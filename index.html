@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Star Catcher</title>
+<style>
+  :root { --gold:#ffd34d; --ink:#241a52; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; padding:0; height:100%; overflow:hidden; background:#1a1145;
+    font-family: "Trebuchet MS", "Segoe UI Rounded", "Comic Sans MS", system-ui, sans-serif;
+    -webkit-user-select:none; user-select:none; touch-action:none; }
+  #game { position:fixed; inset:0; display:block; }
+
+  .overlay { position:fixed; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; text-align:center; padding:24px; }
+  .hidden { display:none !important; }
+
+  #banner { position:fixed; top:14%; left:0; right:0; text-align:center; pointer-events:none;
+    font-size:clamp(28px,7vw,64px); font-weight:bold; color:#fff;
+    text-shadow:0 4px 0 rgba(0,0,0,.18), 0 0 22px rgba(255,211,77,.7); opacity:0; transition:opacity .25s; }
+
+  #hint { position:fixed; top:9%; left:0; right:0; text-align:center; pointer-events:none;
+    font-size:clamp(20px,4.6vw,34px); font-weight:bold; color:#fff;
+    text-shadow:0 2px 6px rgba(0,0,0,.35); padding:0 16px; }
+
+  .bigbtn { font-family:inherit; font-weight:bold; cursor:pointer; border:none;
+    color:var(--ink); background:linear-gradient(180deg,#ffe27a,#ffc02e);
+    font-size:clamp(24px,6vw,40px); padding:18px 44px; border-radius:999px;
+    box-shadow:0 8px 0 #c98b00, 0 12px 24px rgba(0,0,0,.35); transition:transform .08s; }
+  .bigbtn:active { transform:translateY(4px); box-shadow:0 4px 0 #c98b00, 0 8px 16px rgba(0,0,0,.35); }
+
+  h1.title { color:#fff; font-size:clamp(40px,11vw,96px); margin:0 0 6px;
+    text-shadow:0 5px 0 rgba(0,0,0,.2), 0 0 30px rgba(255,211,77,.85); letter-spacing:1px; }
+  .sub { color:#ffe9a8; font-size:clamp(18px,4.5vw,30px); margin:0 0 36px; font-weight:bold; }
+  .rewardtxt { color:#fff; font-size:clamp(26px,6.5vw,52px); font-weight:bold; margin:8px 0;
+    text-shadow:0 4px 0 rgba(0,0,0,.2), 0 0 24px rgba(255,211,77,.8); }
+  .rewardsub { color:#ffe9a8; font-size:clamp(20px,5vw,34px); font-weight:bold; margin:4px 0 30px; }
+
+  #sound { position:fixed; top:14px; right:14px; width:54px; height:54px; border-radius:50%;
+    border:none; background:rgba(255,255,255,.14); color:#fff; font-size:26px; cursor:pointer; z-index:5; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint" class="hidden"></div>
+<div id="banner"></div>
+<button id="sound" aria-label="Toggle sound">&#128266;</button>
+
+<div id="startScreen" class="overlay">
+  <h1 class="title">Star&nbsp;Catcher</h1>
+  <p class="sub">A twinkly little adventure</p>
+  <button id="startBtn" class="bigbtn">Tap to Play</button>
+</div>
+
+<div id="rewardScreen" class="overlay hidden">
+  <p class="rewardtxt">You did it! &#11088;</p>
+  <p id="rewardCount" class="rewardsub"></p>
+  <button id="againBtn" class="bigbtn">Play Again</button>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var canvas = document.getElementById("game");
+  var ctx = canvas.getContext("2d");
+  var W = 0, H = 0, DPR = 1;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR); canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + "px"; canvas.style.height = H + "px";
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener("resize", resize); resize();
+
+  // ---------- sound ----------
+  var soundOn = true, audio = null;
+  function initAudio() { if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+    if (audio && audio.state === "suspended") audio.resume(); }
+  function tone(freq, start, dur, type, vol) {
+    if (!soundOn || !audio) return;
+    var o = audio.createOscillator(), g = audio.createGain();
+    o.type = type || "sine"; o.frequency.value = freq;
+    var t0 = audio.currentTime + start;
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(vol || 0.18, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(audio.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function sfxSparkle() { tone(880, 0, 0.16, "triangle", 0.15); tone(1320, 0.05, 0.16, "triangle", 0.12); }
+  function sfxPop() { tone(520, 0, 0.12, "sine", 0.2); tone(780, 0.04, 0.12, "sine", 0.14); }
+  function sfxCatch() { tone(660, 0, 0.14, "triangle", 0.18); tone(990, 0.06, 0.16, "triangle", 0.14); }
+  function sfxStageUp() { [523, 659, 784, 1047].forEach(function (f, i) { tone(f, i * 0.1, 0.25, "triangle", 0.16); }); }
+  function sfxFanfare() { [523, 659, 784, 1047, 784, 1047, 1319].forEach(function (f, i) { tone(f, i * 0.16, 0.4, "triangle", 0.18); }); }
+
+  function say(text) {
+    if (!soundOn) return;
+    try {
+      if (!("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance(text);
+      u.rate = 0.95; u.pitch = 1.25; u.volume = 1;
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  document.getElementById("sound").addEventListener("click", function () {
+    soundOn = !soundOn;
+    this.innerHTML = soundOn ? "&#128266;" : "&#128263;";
+    if (!soundOn && "speechSynthesis" in window) window.speechSynthesis.cancel();
+  });
+
+  // ---------- helpers ----------
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+  var PALETTE = ["#ff6b9d", "#ffd34d", "#5ad1ff", "#9b7bff", "#7ee787", "#ff9f5b"];
+
+  function starPath(x, y, r, rot) {
+    ctx.beginPath();
+    for (var i = 0; i < 5; i++) {
+      var a = rot + i * (Math.PI * 2 / 5) - Math.PI / 2;
+      var ox = x + Math.cos(a) * r, oy = y + Math.sin(a) * r;
+      i === 0 ? ctx.moveTo(ox, oy) : ctx.lineTo(ox, oy);
+      var a2 = a + Math.PI / 5;
+      ctx.lineTo(x + Math.cos(a2) * r * 0.46, y + Math.sin(a2) * r * 0.46);
+    }
+    ctx.closePath();
+  }
+  function drawStar(x, y, r, rot, fill) {
+    ctx.save(); ctx.shadowColor = "rgba(255,211,77,.9)"; ctx.shadowBlur = r * 0.7;
+    starPath(x, y, r, rot || 0); ctx.fillStyle = fill || "#ffd34d"; ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------- particles ----------
+  var particles = [];
+  function burst(x, y, color, n) {
+    n = n || 14;
+    for (var i = 0; i < n; i++) {
+      var a = rand(0, Math.PI * 2), sp = rand(60, 320);
+      particles.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 1, r: rand(3, 8), color: color || "#ffd34d", g: 380, rot: rand(0, 6), vr: rand(-8, 8), shape: Math.random() < 0.5 ? "c" : "s" });
+    }
+  }
+  var confetti = [];
+  function rainConfetti() {
+    for (var i = 0; i < 90; i++) {
+      confetti.push({ x: rand(0, W), y: rand(-H, 0), vy: rand(120, 320), vx: rand(-40, 40),
+        r: rand(6, 13), color: PALETTE[i % PALETTE.length], rot: rand(0, 6), vr: rand(-6, 6), sway: rand(0, 6) });
+    }
+  }
+  var floats = []; // "+1" texts
+  function addFloat(x, y, txt) { floats.push({ x: x, y: y, txt: txt, life: 1 }); }
+
+  // ---------- background twinkles ----------
+  var bg = [];
+  function buildBg() { bg = []; var n = Math.floor((W * H) / 9000);
+    for (var i = 0; i < n; i++) bg.push({ x: rand(0, W), y: rand(0, H), r: rand(0.6, 2.2), p: rand(0, 6.28), s: rand(1, 3) }); }
+  buildBg();
+  window.addEventListener("resize", buildBg);
+
+  // ---------- game state ----------
+  var state = "start";          // start, s1, s2, s3, s4, reward
+  var richness = 0;             // grows as stages progress (more background life)
+  var totalStars = 0;
+  var stagesDone = 0;
+  var TOTAL_STAGES = 4;
+  var bannerTimer = 0, bannerText = "", pendingNext = null;
+  var time = 0;
+
+  var hintEl = document.getElementById("hint");
+  var bannerEl = document.getElementById("banner");
+  function setHint(t) { if (t) { hintEl.textContent = t; hintEl.classList.remove("hidden"); } else hintEl.classList.add("hidden"); }
+  function showBanner(t, next) { bannerText = t; bannerTimer = 1.4; pendingNext = next || null; sfxStageUp();
+    bannerEl.textContent = t; bannerEl.style.opacity = "1"; }
+
+  // stage-specific objects
+  var moon = null;
+  var targets = [];   // stars/bubbles to tap
+  var fallers = [];   // falling stars
+  var basket = null;
+  var stageGoal = 0, stageGot = 0;
+  var spawnT = 0;
+
+  function progressDraw() {
+    // row of stage stars at top
+    var n = TOTAL_STAGES, gap = Math.min(64, W / (n + 2)), startX = W / 2 - (gap * (n - 1)) / 2, y = 46;
+    for (var i = 0; i < n; i++) {
+      var x = startX + i * gap, done = i < stagesDone;
+      ctx.save(); ctx.globalAlpha = done ? 1 : 0.28;
+      drawStar(x, y, 16, time * 0.6 + i, done ? "#ffd34d" : "#9b8fd6");
+      ctx.restore();
+    }
+  }
+
+  // ---------- stage setup ----------
+  function startStage(s) {
+    state = s; targets = []; fallers = []; basket = null; moon = null; stageGot = 0; spawnT = 0;
+    if (s === "s1") {
+      richness = 0;
+      moon = { x: W / 2, y: H / 2 + 10, r: Math.min(W, H) * 0.16, awake: false, sc: 1 };
+      setHint("Tap the moon to wake it up!"); say("Tap the moon to wake it up!");
+    } else if (s === "s2") {
+      richness = 1; stageGoal = 3;
+      var positions = [[0.28, 0.5], [0.5, 0.42], [0.72, 0.5]];
+      for (var i = 0; i < 3; i++) targets.push({ x: W * positions[i][0], y: H * positions[i][1], r: Math.min(W, H) * 0.095, rot: rand(0, 6), pop: 0, alive: true, idx: i });
+      setHint("Tap all 3 stars!  1… 2… 3!"); say("Tap all three stars!");
+    } else if (s === "s3") {
+      richness = 2; stageGoal = 5;
+      setHint("Pop the bubbles!"); say("Pop the bubbles!");
+    } else if (s === "s4") {
+      richness = 3; stageGoal = 6;
+      basket = { x: W / 2, tx: W / 2, y: H - Math.min(W, H) * 0.13, w: Math.min(W, H) * 0.26 };
+      setHint("Catch the falling stars!"); say("Catch the falling stars in the basket!");
+    }
+  }
+
+  function finishStage() {
+    stagesDone++;
+    var phrases = ["Great job!", "Wonderful!", "Amazing!", "You’re a star!"];
+    var p = phrases[Math.min(stagesDone - 1, phrases.length - 1)];
+    say(p);
+    var order = ["s1", "s2", "s3", "s4", "reward"];
+    var next = order[stagesDone];
+    showBanner(p, function () { if (next === "reward") goReward(); else startStage(next); });
+  }
+
+  function goReward() {
+    state = "reward"; setHint(""); rainConfetti(); sfxFanfare();
+    say("You did it! You are a star catcher!");
+    document.getElementById("rewardCount").textContent = "You caught " + totalStars + " stars!";
+    document.getElementById("rewardScreen").classList.remove("hidden");
+  }
+
+  // ---------- input ----------
+  function pointFromEvent(e) {
+    var t = e.touches && e.touches[0] ? e.touches[0] : e;
+    return { x: t.clientX, y: t.clientY };
+  }
+  function onDown(e) {
+    if (state === "start" || state === "reward") return;
+    e.preventDefault();
+    var p = pointFromEvent(e);
+    if (state === "s1" && moon && !moon.awake) {
+      if (dist(p.x, p.y, moon.x, moon.y) < moon.r * 1.25) {
+        moon.awake = true; moon.sc = 1.3; burst(moon.x, moon.y - moon.r * 0.2, "#fff3c4", 22); sfxSparkle();
+        say("Yay!"); setTimeout(finishStage, 650);
+      }
+    } else if (state === "s2") {
+      for (var i = 0; i < targets.length; i++) {
+        var s = targets[i];
+        if (s.alive && dist(p.x, p.y, s.x, s.y) < s.r * 1.2) {
+          s.alive = false; stageGot++; totalStars++;
+          burst(s.x, s.y, "#ffd34d", 18); addFloat(s.x, s.y, String(stageGot));
+          sfxSparkle(); say(["one", "two", "three"][Math.min(stageGot - 1, 2)]);
+          if (stageGot >= stageGoal) setTimeout(finishStage, 500);
+          break;
+        }
+      }
+    } else if (state === "s3") {
+      for (var j = targets.length - 1; j >= 0; j--) {
+        var b = targets[j];
+        if (dist(p.x, p.y, b.x, b.y) < b.r * 1.15) {
+          targets.splice(j, 1); stageGot++; totalStars++;
+          burst(b.x, b.y, b.color, 16); addFloat(b.x, b.y, "+1"); sfxPop();
+          if (stageGot >= stageGoal) setTimeout(finishStage, 350);
+          break;
+        }
+      }
+    } else if (state === "s4" && basket) {
+      basket.tx = p.x;
+    }
+  }
+  function onMove(e) {
+    if (state === "s4" && basket) { e.preventDefault(); basket.tx = pointFromEvent(e).x; }
+  }
+  canvas.addEventListener("pointerdown", onDown, { passive: false });
+  canvas.addEventListener("pointermove", onMove, { passive: false });
+
+  // ---------- update ----------
+  function update(dt) {
+    time += dt;
+    // particles
+    for (var i = particles.length - 1; i >= 0; i--) {
+      var p = particles[i]; p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      p.rot += p.vr * dt; p.life -= dt * 1.2; if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (var c = confetti.length - 1; c >= 0; c--) {
+      var cf = confetti[c]; cf.y += cf.vy * dt; cf.x += cf.vx * dt + Math.sin(time * 3 + cf.sway) * 0.6;
+      cf.rot += cf.vr * dt; if (cf.y > H + 30) confetti.splice(c, 1);
+    }
+    for (var f = floats.length - 1; f >= 0; f--) { floats[f].y -= 40 * dt; floats[f].life -= dt; if (floats[f].life <= 0) floats.splice(f, 1); }
+
+    if (bannerTimer > 0) {
+      bannerTimer -= dt;
+      if (bannerTimer <= 0) { bannerEl.style.opacity = "0"; var n = pendingNext; pendingNext = null; if (n) n(); }
+    }
+
+    if (state === "s1" && moon) { moon.sc = lerp(moon.sc, 1, dt * 6); }
+
+    if (state === "s3" && bannerTimer <= 0) {
+      spawnT -= dt;
+      if (spawnT <= 0 && targets.length < 6) {
+        spawnT = rand(0.5, 0.95);
+        targets.push({ x: rand(W * 0.12, W * 0.88), y: H + 40, r: rand(34, 52),
+          vy: rand(70, 120), wob: rand(0, 6), color: PALETTE[Math.floor(rand(0, PALETTE.length))] });
+      }
+      for (var k = targets.length - 1; k >= 0; k--) {
+        var bb = targets[k]; bb.y -= bb.vy * dt; bb.x += Math.sin(time * 2 + bb.wob) * 16 * dt;
+        if (bb.y < -50) targets.splice(k, 1);
+      }
+    }
+
+    if (state === "s4" && basket) {
+      basket.x = lerp(basket.x, basket.tx, Math.min(1, dt * 10));
+      basket.x = Math.max(basket.w / 2, Math.min(W - basket.w / 2, basket.x));
+      if (bannerTimer <= 0) {
+        spawnT -= dt;
+        if (spawnT <= 0) { spawnT = rand(0.7, 1.15);
+          fallers.push({ x: rand(W * 0.1, W * 0.9), y: -40, r: rand(22, 32), vy: rand(150, 230), rot: rand(0, 6), vr: rand(-3, 3) }); }
+        for (var m = fallers.length - 1; m >= 0; m--) {
+          var fs = fallers[m]; fs.y += fs.vy * dt; fs.rot += fs.vr * dt;
+          var mouthY = basket.y - basket.w * 0.18;
+          if (fs.y > mouthY && fs.y < basket.y + 30 && Math.abs(fs.x - basket.x) < basket.w * 0.5) {
+            fallers.splice(m, 1); stageGot++; totalStars++;
+            burst(fs.x, fs.y, "#ffd34d", 16); addFloat(basket.x, basket.y - basket.w * 0.4, "+1"); sfxCatch();
+            if (stageGot >= stageGoal) { setTimeout(finishStage, 250); }
+          } else if (fs.y > H + 50) { fallers.splice(m, 1); }
+        }
+      }
+    }
+  }
+
+  // ---------- render ----------
+  function drawBackground() {
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#1a1145"); g.addColorStop(1, "#3b2a7a");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    var count = bg.length * (0.4 + richness * 0.2);
+    for (var i = 0; i < bg.length && i < count; i++) {
+      var b = bg[i], tw = 0.5 + 0.5 * Math.sin(time * b.s + b.p);
+      ctx.globalAlpha = 0.25 + tw * 0.6; ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.28); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawFace(x, y, r, happy) {
+    ctx.fillStyle = "#5a4a2a";
+    if (happy) {
+      ctx.beginPath(); ctx.arc(x - r * 0.32, y - r * 0.1, r * 0.09, 0, 6.28); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + r * 0.32, y - r * 0.1, r * 0.09, 0, 6.28); ctx.fill();
+      ctx.lineWidth = r * 0.08; ctx.strokeStyle = "#5a4a2a"; ctx.beginPath();
+      ctx.arc(x, y + r * 0.08, r * 0.34, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+      ctx.fillStyle = "rgba(255,120,120,.5)";
+      ctx.beginPath(); ctx.arc(x - r * 0.45, y + r * 0.12, r * 0.12, 0, 6.28); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + r * 0.45, y + r * 0.12, r * 0.12, 0, 6.28); ctx.fill();
+    } else {
+      ctx.lineWidth = r * 0.07; ctx.strokeStyle = "#5a4a2a";
+      ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.08, r * 0.12, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x + r * 0.3, y - r * 0.08, r * 0.12, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y + r * 0.2, r * 0.12, 0, 6.28); ctx.fillStyle = "#5a4a2a"; ctx.fill();
+    }
+  }
+
+  function drawMoon(m) {
+    var r = m.r * m.sc;
+    ctx.save(); ctx.shadowColor = "rgba(255,243,196,.9)"; ctx.shadowBlur = 40;
+    ctx.fillStyle = "#fff3c4"; ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, 6.28); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = "rgba(220,200,140,.4)";
+    ctx.beginPath(); ctx.arc(m.x - r * 0.4, m.y + r * 0.35, r * 0.16, 0, 6.28); ctx.fill();
+    ctx.beginPath(); ctx.arc(m.x + r * 0.45, m.y - r * 0.4, r * 0.1, 0, 6.28); ctx.fill();
+    drawFace(m.x, m.y, r, m.awake);
+  }
+
+  function drawBubble(b) {
+    ctx.save(); ctx.globalAlpha = 0.92; ctx.fillStyle = b.color;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.28); ctx.fill();
+    ctx.globalAlpha = 0.6; ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(b.x - b.r * 0.3, b.y - b.r * 0.32, b.r * 0.22, 0, 6.28); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawBasket(bk) {
+    var w = bk.w, h = w * 0.55, x = bk.x, y = bk.y;
+    ctx.save();
+    ctx.fillStyle = "#ff8a5b";
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2, y - h * 0.4);
+    ctx.lineTo(x + w / 2, y - h * 0.4);
+    ctx.lineTo(x + w * 0.38, y + h * 0.55);
+    ctx.quadraticCurveTo(x, y + h * 0.78, x - w * 0.38, y + h * 0.55);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "#ffd34d"; ctx.lineWidth = w * 0.08;
+    ctx.beginPath(); ctx.moveTo(x - w / 2, y - h * 0.4); ctx.lineTo(x + w / 2, y - h * 0.4); ctx.stroke();
+    drawFace(x, y + h * 0.02, w * 0.5, true);
+    ctx.restore();
+  }
+
+  function render() {
+    drawBackground();
+    progressDraw();
+
+    if (state === "s1" && moon) drawMoon(moon);
+    if (state === "s2") {
+      for (var i = 0; i < targets.length; i++) { var s = targets[i]; if (s.alive) {
+        var pulse = 1 + 0.06 * Math.sin(time * 3 + s.idx);
+        drawStar(s.x, s.y, s.r * pulse, time * 0.5 + s.idx, "#ffd34d");
+      } }
+    }
+    if (state === "s3") { for (var j = 0; j < targets.length; j++) drawBubble(targets[j]); }
+    if (state === "s4") {
+      for (var k = 0; k < fallers.length; k++) drawStar(fallers[k].x, fallers[k].y, fallers[k].r, fallers[k].rot, "#ffd34d");
+      if (basket) drawBasket(basket);
+    }
+    if (state === "reward") { drawTrophy(W / 2, H * 0.42, Math.min(W, H) * 0.18); }
+
+    // particles
+    for (var p = 0; p < particles.length; p++) {
+      var pp = particles[p]; ctx.save(); ctx.globalAlpha = Math.max(0, pp.life); ctx.fillStyle = pp.color;
+      if (pp.shape === "s") { starPath(pp.x, pp.y, pp.r, pp.rot); ctx.fill(); }
+      else { ctx.beginPath(); ctx.arc(pp.x, pp.y, pp.r, 0, 6.28); ctx.fill(); }
+      ctx.restore();
+    }
+    // confetti
+    for (var c = 0; c < confetti.length; c++) {
+      var cf = confetti[c]; ctx.save(); ctx.translate(cf.x, cf.y); ctx.rotate(cf.rot);
+      ctx.fillStyle = cf.color; ctx.fillRect(-cf.r / 2, -cf.r / 2, cf.r, cf.r * 0.6); ctx.restore();
+    }
+    // floats
+    for (var f = 0; f < floats.length; f++) {
+      var fl = floats[f]; ctx.save(); ctx.globalAlpha = Math.max(0, fl.life);
+      ctx.fillStyle = "#fff"; ctx.font = "bold 34px " + getComputedStyle(document.body).fontFamily;
+      ctx.textAlign = "center"; ctx.shadowColor = "rgba(0,0,0,.4)"; ctx.shadowBlur = 6;
+      ctx.fillText(fl.txt, fl.x, fl.y); ctx.restore();
+    }
+  }
+
+  function drawTrophy(x, y, r) {
+    ctx.save();
+    ctx.shadowColor = "rgba(255,211,77,.8)"; ctx.shadowBlur = 50;
+    // rays
+    ctx.strokeStyle = "rgba(255,211,77,.45)"; ctx.lineWidth = 6;
+    for (var i = 0; i < 12; i++) { var a = time * 0.4 + i * (6.28 / 12);
+      ctx.beginPath(); ctx.moveTo(x + Math.cos(a) * r * 1.3, y + Math.sin(a) * r * 1.3);
+      ctx.lineTo(x + Math.cos(a) * r * 1.7, y + Math.sin(a) * r * 1.7); ctx.stroke(); }
+    ctx.shadowBlur = 20;
+    var g = ctx.createLinearGradient(x, y - r, x, y + r); g.addColorStop(0, "#ffe27a"); g.addColorStop(1, "#f5a623");
+    ctx.fillStyle = g;
+    // cup
+    ctx.beginPath(); ctx.moveTo(x - r * 0.7, y - r * 0.8); ctx.lineTo(x + r * 0.7, y - r * 0.8);
+    ctx.lineTo(x + r * 0.5, y + r * 0.1); ctx.quadraticCurveTo(x, y + r * 0.45, x - r * 0.5, y + r * 0.1); ctx.closePath(); ctx.fill();
+    // handles
+    ctx.lineWidth = r * 0.16; ctx.strokeStyle = g;
+    ctx.beginPath(); ctx.arc(x - r * 0.7, y - r * 0.4, r * 0.3, Math.PI * 0.4, Math.PI * 1.6); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + r * 0.7, y - r * 0.4, r * 0.3, -Math.PI * 0.6, Math.PI * 0.6); ctx.stroke();
+    // stem + base
+    ctx.fillStyle = "#e08e1a";
+    ctx.fillRect(x - r * 0.12, y + r * 0.1, r * 0.24, r * 0.4);
+    ctx.fillRect(x - r * 0.45, y + r * 0.5, r * 0.9, r * 0.18);
+    ctx.shadowBlur = 0;
+    drawStar(x, y - r * 0.35, r * 0.34, time, "#fff3c4");
+    ctx.restore();
+  }
+
+  // ---------- loop ----------
+  var last = 0;
+  function loop(t) {
+    var dt = Math.min(0.05, (t - last) / 1000) || 0; last = t;
+    if (state !== "start") update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // ---------- buttons ----------
+  document.getElementById("startBtn").addEventListener("click", function () {
+    initAudio();
+    document.getElementById("startScreen").classList.add("hidden");
+    totalStars = 0; stagesDone = 0;
+    startStage("s1");
+  });
+  document.getElementById("againBtn").addEventListener("click", function () {
+    initAudio();
+    confetti = []; particles = []; floats = [];
+    document.getElementById("rewardScreen").classList.add("hidden");
+    totalStars = 0; stagesDone = 0;
+    startStage("s1");
+  });
+})();
+</script>
+</body>
+</html>
